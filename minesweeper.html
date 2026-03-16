@@ -363,6 +363,23 @@
       renderBoard();
     }
 
+    function chordReveal(row, col) {
+      const cell = board[row][col];
+      if (gameOver || !cell.revealed || cell.mine || cell.count === 0) return;
+
+      const adjacent = neighbors(row, col);
+      const flaggedAround = adjacent.filter((item) => item.flagged).length;
+
+      if (flaggedAround !== cell.count) return;
+
+      for (const near of adjacent) {
+        if (!near.revealed && !near.flagged) {
+          reveal(near.row, near.col);
+          if (gameOver) return;
+        }
+      }
+    }
+
     function toggleFlag(row, col) {
       const cell = board[row][col];
       if (gameOver || cell.revealed) return;
@@ -415,6 +432,7 @@
           }
 
           button.addEventListener("click", () => reveal(row, col));
+          button.addEventListener("dblclick", () => chordReveal(row, col));
           button.addEventListener("contextmenu", (event) => {
             event.preventDefault();
             toggleFlag(row, col);
