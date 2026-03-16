@@ -80,6 +80,10 @@
       font-weight: 700;
     }
 
+    .panel.compact {
+      gap: 6px;
+    }
+
     select,
     button {
       font: inherit;
@@ -105,6 +109,18 @@
       transform: translateY(-1px);
     }
 
+    button.secondary,
+    button.mode-toggle {
+      background: #fff8f0;
+      color: var(--text);
+      box-shadow: none;
+    }
+
+    button.mode-toggle.active {
+      background: var(--safe);
+      color: #fffdf8;
+    }
+
     .content {
       padding: 20px;
       display: grid;
@@ -126,6 +142,12 @@
       border: 2px dashed rgba(77, 64, 54, 0.45);
       border-radius: 18px;
       line-height: 1.5;
+    }
+
+    .mobile-tools {
+      display: none;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     .board-wrap {
@@ -197,6 +219,10 @@
       .content {
         padding: 16px;
       }
+
+      .mobile-tools {
+        display: flex;
+      }
     }
   </style>
 </head>
@@ -213,6 +239,7 @@
             <option value="hard">高级 30×16 / 99 雷</option>
           </select>
         </div>
+        <button id="soundToggle" class="secondary" type="button">音效: 开</button>
         <button id="reset">重新开始</button>
       </div>
     </section>
@@ -221,12 +248,19 @@
       <div class="status">
         <div class="panel">剩余地雷: <span id="minesLeft">0</span></div>
         <div class="panel">用时: <span id="timer">0</span>s</div>
+        <div class="panel">最佳: <span id="bestTime">--</span></div>
         <div class="panel" id="message">左键翻开，右键插旗</div>
       </div>
 
       <div class="help">
         想轻松回忆一下手感的话，可以先从初级开始。
-        支持右键插旗；在触屏上，长按格子也能插旗。
+        支持右键插旗、双击数字格连开周围格子；手机上可以切换点开/插旗模式。
+      </div>
+
+      <div class="mobile-tools">
+        <div class="panel compact">手机模式</div>
+        <button id="revealMode" class="mode-toggle active" type="button">点开</button>
+        <button id="flagMode" class="mode-toggle" type="button">插旗</button>
       </div>
 
       <div class="board-wrap">
@@ -246,8 +280,13 @@
     const difficultyEl = document.getElementById("difficulty");
     const minesLeftEl = document.getElementById("minesLeft");
     const timerEl = document.getElementById("timer");
+    const bestTimeEl = document.getElementById("bestTime");
     const messageEl = document.getElementById("message");
     const resetEl = document.getElementById("reset");
+    const soundToggleEl = document.getElementById("soundToggle");
+    const revealModeEl = document.getElementById("revealMode");
+    const flagModeEl = document.getElementById("flagMode");
+    const BEST_TIME_KEY = "minesweeper-best-times";
 
     let config;
     let board;
@@ -258,6 +297,20 @@
     let timer = 0;
     let timerId = null;
     let longPressId = null;
+    let recentTouchUntil = 0;
+    let audioEnabled = true;
+    let audioContext = null;
+    let mobileAction = "reveal";
+
+    function loadBestTimes() {
+      try {
+        return JSON.parse(localStorage.getItem(BEST_TIME_KEY) || "{}");
+      } catch {
+        return {};
+      }
+    }
+
+    const bestTimes = loadBestTimes();
 
     function startGame() {
       config = LEVELS[difficultyEl.value];
@@ -272,7 +325,72 @@
       minesLeftEl.textContent = String(config.mines);
       messageEl.textContent = "左键翻开，右键插旗";
       messageEl.className = "panel";
+      updateBestTime();
       renderBoard();
+    }
+
+    function updateBestTime() {
+      const best = bestTimes[difficultyEl.value];
+      bestTimeEl.textContent = best ? `${best}s` : "--";
+    }
+
+    function saveBestTime() {
+      const level = difficultyEl.value;
+      const currentBest = bestTimes[level];
+      if (!currentBest || timer < currentBest) {
+        bestTimes[level] = timer;
+        localStorage.setItem(BEST_TIME_KEY, JSON.stringify(bestTimes));
+        updateBestTime();
+        return true;
+      }
+      return false;
+    }
+
+    function getAudioContext() {
+      if (!audioContext) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return null;
+        audioContext = new AudioContextClass();
+      }
+      if (audioContext.state === "suspended") {
+        audioContext.resume();
+      }
+      return audioContext;
+    }
+
+    function playTone(type) {
+      if (!audioEnabled) return;
+      const context = getAudioContext();
+      if (!context) return;
+
+      const presets = {
+        reveal: { frequency: 520, duration: 0.06, gain: 0.03, wave: "triangle" },
+        flag: { frequency: 260, duration: 0.08, gain: 0.035, wave: "square" },
+        win: { frequency: 660, duration: 0.14, gain: 0.05, wave: "triangle" },
+        lose: { frequency: 140, duration: 0.22, gain: 0.05, wave: "sawtooth" }
+      };
+      const preset = presets[type];
+      if (!preset) return;
+
+      const oscillator = context.createOscillator();
+      const gainNode = context.createGain();
+      oscillator.type = preset.wave;
+      oscillator.frequency.value = preset.frequency;
+      gainNode.gain.value = preset.gain;
+      oscillator.connect(gainNode);
+      gainNode.connect(context.destination);
+
+      const now = context.currentTime;
+      gainNode.gain.setValueAtTime(preset.gain, now);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, now + preset.duration);
+      oscillator.start(now);
+      oscillator.stop(now + preset.duration);
+    }
+
+    function setMobileAction(mode) {
+      mobileAction = mode;
+      revealModeEl.classList.toggle("active", mode === "reveal");
+      flagModeEl.classList.toggle("active", mode === "flag");
     }
 
     function createEmptyBoard(rows, cols) {
@@ -338,6 +456,8 @@
         return;
       }
 
+      playTone("reveal");
+
       if (cell.count === 0) {
         const queue = [cell];
         while (queue.length) {
@@ -356,8 +476,10 @@
       if (revealedCount === config.rows * config.cols - config.mines) {
         gameOver = true;
         stopTimer();
-        messageEl.textContent = "你赢了，手感还在。";
+        const isBest = saveBestTime();
+        messageEl.textContent = isBest ? "你赢了，还刷新了最佳成绩。" : "你赢了，手感还在。";
         messageEl.className = "panel win";
+        playTone("win");
       }
 
       renderBoard();
@@ -386,6 +508,7 @@
       cell.flagged = !cell.flagged;
       flaggedCount += cell.flagged ? 1 : -1;
       minesLeftEl.textContent = String(config.mines - flaggedCount);
+      playTone("flag");
       renderBoard();
     }
 
@@ -399,6 +522,7 @@
       }
       messageEl.textContent = "踩雷了，再来一把。";
       messageEl.className = "panel lose";
+      playTone("lose");
       renderBoard();
     }
 
@@ -431,7 +555,10 @@
             button.textContent = "⚑";
           }
 
-          button.addEventListener("click", () => reveal(row, col));
+          button.addEventListener("click", () => {
+            if (Date.now() < recentTouchUntil) return;
+            reveal(row, col);
+          });
           button.addEventListener("dblclick", () => chordReveal(row, col));
           button.addEventListener("contextmenu", (event) => {
             event.preventDefault();
@@ -439,8 +566,11 @@
           });
 
           button.addEventListener("touchstart", () => {
+            recentTouchUntil = Date.now() + 700;
             longPressId = window.setTimeout(() => {
-              toggleFlag(row, col);
+              if (mobileAction === "reveal") {
+                toggleFlag(row, col);
+              }
               longPressId = null;
             }, 450);
           }, { passive: true });
@@ -449,7 +579,18 @@
             if (longPressId) {
               clearTimeout(longPressId);
               longPressId = null;
-              reveal(row, col);
+              if (mobileAction === "flag") {
+                toggleFlag(row, col);
+              } else {
+                reveal(row, col);
+              }
+            }
+          });
+
+          button.addEventListener("touchcancel", () => {
+            if (longPressId) {
+              clearTimeout(longPressId);
+              longPressId = null;
             }
           });
 
@@ -475,8 +616,19 @@
 
     difficultyEl.addEventListener("change", startGame);
     resetEl.addEventListener("click", startGame);
+    soundToggleEl.addEventListener("click", () => {
+      audioEnabled = !audioEnabled;
+      soundToggleEl.textContent = `音效: ${audioEnabled ? "开" : "关"}`;
+      if (audioEnabled) {
+        playTone("reveal");
+      }
+    });
+    revealModeEl.addEventListener("click", () => setMobileAction("reveal"));
+    flagModeEl.addEventListener("click", () => setMobileAction("flag"));
     window.addEventListener("resize", renderBoard);
 
+    updateBestTime();
+    setMobileAction("reveal");
     startGame();
   </script>
 </body>
